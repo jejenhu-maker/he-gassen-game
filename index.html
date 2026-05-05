@@ -1,0 +1,1533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+<title>屁合戰 He-Gassen</title>
+<link href="https://fonts.googleapis.com/css2?family=Yuji+Syuku&display=swap" rel="stylesheet">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { width:100%; height:100%; overflow:hidden; background:#1A1A1A; touch-action:none; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+canvas { display:block; }
+</style>
+</head>
+<body>
+<canvas id="gc"></canvas>
+<script>
+'use strict';
+// ═══════════════════════════════════════════════════════════
+// 屁合戰 He-Gassen — Fart Battle Game
+// Inspired by Edo Period He-Gassen (放屁合戦) Scroll Art
+// ═══════════════════════════════════════════════════════════
+
+const C = document.getElementById('gc');
+const X = C.getContext('2d');
+
+// ── Color Palette (Ukiyo-e) ──
+const COL = {
+  paper: '#F5E6C8', paperDark: '#E8D5B0', ink: '#1A1A1A', inkLight: '#3D3328',
+  red: '#C0392B', redLight: '#E74C3C', blue: '#1B3A5C', blueLight: '#2E6B9E',
+  ochre: '#D4A017', ochreLight: '#E8C547', green: '#4A6741', greenLight: '#6B8F5E',
+  vermillion: '#E04006', gold: '#B8860B', brown: '#5D4037', skin: '#F0D5A8',
+  skinDark: '#D4A96A', white: '#FAF0E6', grey: '#8B8378', cloud: '#E8DCC8',
+  fartGreen: '#7BA05B', fartYellow: '#D4C36A', fartBrown: '#8B7355',
+};
+
+// ── Responsive Canvas ──
+let W, H, SC;
+function resize() {
+  W = C.width = window.innerWidth;
+  H = C.height = window.innerHeight;
+  SC = Math.min(W / 1280, H / 720);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Game State ──
+const STATE = { TITLE: 0, HOWTO: 1, SELECT: 2, BATTLE: 3, VICTORY: 4 };
+let state = STATE.TITLE;
+let gameMode = 0; // 0=single, 1=two-player
+let dt = 0, lastTime = 0;
+let battleTimer = 0;
+
+// ── Input ──
+const keys = {};
+const touches = {};
+window.addEventListener('keydown', e => { keys[e.code] = true; e.preventDefault(); });
+window.addEventListener('keyup', e => { keys[e.code] = false; e.preventDefault(); });
+
+// Touch handling
+let touchButtons = [];
+C.addEventListener('touchstart', e => { e.preventDefault(); for (let t of e.changedTouches) touches[t.identifier] = { x: t.clientX, y: t.clientY, startX: t.clientX, startY: t.clientY }; handleTouchUI(e, 'start'); }, { passive: false });
+C.addEventListener('touchmove', e => { e.preventDefault(); for (let t of e.changedTouches) if (touches[t.identifier]) { touches[t.identifier].x = t.clientX; touches[t.identifier].y = t.clientY; } handleTouchUI(e, 'move'); }, { passive: false });
+C.addEventListener('touchend', e => { e.preventDefault(); for (let t of e.changedTouches) delete touches[t.identifier]; handleTouchUI(e, 'end'); }, { passive: false });
+C.addEventListener('touchcancel', e => { for (let t of e.changedTouches) delete touches[t.identifier]; });
+
+// Mouse (for title/select clicks)
+let mouseClick = null;
+C.addEventListener('click', e => { mouseClick = { x: e.clientX, y: e.clientY }; });
+
+// ── Audio Engine ──
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function playFart(power) {
+  if (!audioCtx) return;
+  const dur = 0.15 + power * 0.6;
+  const freq = 120 - power * 80;
+  const bufSize = audioCtx.sampleRate * dur;
+  const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  let brown = 0;
+  for (let i = 0; i < bufSize; i++) {
+    const white = Math.random() * 2 - 1;
+    brown = (brown + (0.02 * white)) / 1.02;
+    const env = Math.sin(Math.PI * i / bufSize);
+    const vibrato = Math.sin(2 * Math.PI * freq * i / audioCtx.sampleRate) * 0.3;
+    data[i] = (brown * 20 + vibrato) * env * 0.5;
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  const gain = audioCtx.createGain();
+  gain.gain.value = 0.3 + power * 0.4;
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 200 + power * 400;
+  src.connect(filter).connect(gain).connect(audioCtx.destination);
+  src.start();
+}
+
+function playDefend(type) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  if (type === 0) { osc.type = 'sine'; osc.frequency.value = 800; gain.gain.setValueAtTime(0.2, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3); }
+  else if (type === 1) { osc.type = 'sawtooth'; osc.frequency.value = 200; gain.gain.setValueAtTime(0.15, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5); }
+  else { osc.type = 'triangle'; osc.frequency.value = 400; gain.gain.setValueAtTime(0.1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2); }
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+}
+
+// Koto-like BGM
+let bgmPlaying = false, bgmInterval = null;
+const PENTATONIC = [293.66, 349.23, 392.00, 440.00, 523.25]; // D F G A C
+function startBGM() {
+  if (bgmPlaying || !audioCtx) return;
+  bgmPlaying = true;
+  let noteIdx = 0;
+  bgmInterval = setInterval(() => {
+    if (!audioCtx) return;
+    const freq = PENTATONIC[noteIdx % PENTATONIC.length] * (Math.random() > 0.7 ? 2 : 1);
+    const osc = audioCtx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    const gain = audioCtx.createGain();
+    gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.8);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.8);
+    noteIdx++;
+    if (Math.random() > 0.6) noteIdx += Math.floor(Math.random() * 3);
+  }, 500);
+}
+function stopBGM() { bgmPlaying = false; if (bgmInterval) { clearInterval(bgmInterval); bgmInterval = null; } }
+
+function playTaiko() {
+  if (!audioCtx) return;
+  [0, 0.2, 0.35, 0.5, 0.55, 0.7].forEach(t => {
+    setTimeout(() => {
+      const osc = audioCtx.createOscillator();
+      osc.type = 'sine'; osc.frequency.value = 80 + Math.random() * 20;
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+      // noise hit
+      const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * 0.1, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.03));
+      const ns = audioCtx.createBufferSource(); ns.buffer = buf;
+      const ng = audioCtx.createGain(); ng.gain.value = 0.3;
+      ns.connect(ng).connect(audioCtx.destination); ns.start();
+    }, t * 1000);
+  });
+}
+
+function playHit() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  osc.type = 'square'; osc.frequency.value = 150;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(); osc.stop(audioCtx.currentTime + 0.15);
+}
+
+// ── Character Definitions ──
+const CHARS = [
+  { id: 0, name: '相撲取り', sub: 'Sumo', power: 1.5, chargeSpd: 0.6, spread: 1.5, hp: 130, stamina: 80, defBonus: 0.8, color: '#E8C547', bodyType: 'sumo' },
+  { id: 1, name: '侍', sub: 'Samurai', power: 1.0, chargeSpd: 1.0, spread: 1.0, hp: 100, stamina: 100, defBonus: 1.0, color: '#C0392B', bodyType: 'samurai' },
+  { id: 2, name: '忍者', sub: 'Ninja', power: 0.7, chargeSpd: 1.8, spread: 0.5, hp: 80, stamina: 120, defBonus: 0.9, color: '#1A1A1A', bodyType: 'ninja' },
+  { id: 3, name: '僧侶', sub: 'Monk', power: 0.9, chargeSpd: 1.0, spread: 0.8, hp: 100, stamina: 90, defBonus: 1.5, color: '#D4A017', bodyType: 'monk' },
+  { id: 4, name: '商人', sub: 'Merchant', power: 0.8, chargeSpd: 1.1, spread: 1.0, hp: 90, stamina: 100, defBonus: 1.0, color: '#4A6741', bodyType: 'merchant', special: 'taro' },
+  { id: 5, name: '農民', sub: 'Farmer', power: 0.85, chargeSpd: 0.9, spread: 1.2, hp: 110, stamina: 140, defBonus: 1.0, color: '#5D4037', bodyType: 'farmer' },
+];
+
+const DEFENSES = [
+  { name: '扇子', sub: 'Fan', blockPower: 0.6, speed: 1.0, staminaCost: 15 },
+  { name: '電風扇', sub: 'E-Fan', blockPower: 1.0, speed: 0.5, staminaCost: 25 },
+  { name: '布', sub: 'Cloth', blockPower: 0.3, speed: 2.0, staminaCost: 8 },
+];
+
+// ── Team Selection State ──
+let selectPhase = 0; // 0=red picking, 1=blue picking (or AI auto)
+let redTeam = [], blueTeam = [];
+let selectCursor = 0;
+let selectConfirmTimer = 0;
+
+// ── Battle State ──
+let redFighters = [], blueFighters = [];
+let activeRed = 0, activeBlue = 0;
+let farts = []; // active fart projectiles
+let particles = [];
+let winner = null;
+let victoryTimer = 0;
+
+// Touch UI state for battle
+let touchAttacking = false;
+let touchDefending = false;
+let touchAimY = 0;
+let touchSwitchCooldown = 0;
+let touchDefCycleCooldown = 0;
+
+function createFighter(charDef, team, slot) {
+  return {
+    char: charDef,
+    team,
+    slot,
+    hp: charDef.hp,
+    maxHp: charDef.hp,
+    stamina: charDef.stamina,
+    maxStamina: charDef.stamina,
+    charging: false,
+    charge: 0,
+    aimY: 0, // -1 to 1
+    defending: false,
+    defType: 0,
+    defTimer: 0,
+    defCooldown: 0,
+    hitFlash: 0,
+    x: 0, y: 0,
+    bobPhase: Math.random() * Math.PI * 2,
+    alive: true,
+    taroBoost: 0,
+    taroTimer: 0,
+  };
+}
+
+function initBattle() {
+  redFighters = redTeam.map((cid, i) => createFighter(CHARS[cid], 'red', i));
+  blueFighters = blueTeam.map((cid, i) => createFighter(CHARS[cid], 'blue', i));
+  activeRed = 0; activeBlue = 0;
+  farts = []; particles = [];
+  winner = null; battleTimer = 0;
+  positionFighters();
+  startBGM();
+}
+
+function positionFighters() {
+  const baseY = H * 0.55;
+  const spacing = Math.min(80 * SC, H * 0.12);
+  redFighters.forEach((f, i) => { f.x = W * 0.18; f.y = baseY + (i - 1) * spacing; });
+  blueFighters.forEach((f, i) => { f.x = W * 0.82; f.y = baseY + (i - 1) * spacing; });
+}
+
+// ── Drawing Helpers ──
+function drawBrushText(text, x, y, size, color, align) {
+  X.save();
+  X.font = `${size}px 'Yuji Syuku', serif`;
+  X.fillStyle = color || COL.ink;
+  X.textAlign = align || 'center';
+  X.textBaseline = 'middle';
+  // Brush effect: slight shadow
+  X.shadowColor = 'rgba(0,0,0,0.15)';
+  X.shadowBlur = size * 0.05;
+  X.shadowOffsetX = size * 0.02;
+  X.shadowOffsetY = size * 0.02;
+  X.fillText(text, x, y);
+  X.restore();
+}
+
+function drawBrushStroke(x1, y1, x2, y2, width, color) {
+  X.save();
+  X.strokeStyle = color || COL.ink;
+  X.lineWidth = width;
+  X.lineCap = 'round';
+  X.lineJoin = 'round';
+  X.beginPath();
+  X.moveTo(x1, y1);
+  // Add slight wobble for brush effect
+  const mx = (x1 + x2) / 2 + (Math.random() - 0.5) * width;
+  const my = (y1 + y2) / 2 + (Math.random() - 0.5) * width;
+  X.quadraticCurveTo(mx, my, x2, y2);
+  X.stroke();
+  X.restore();
+}
+
+function drawPaperBG() {
+  // Rice paper base
+  X.fillStyle = COL.paper;
+  X.fillRect(0, 0, W, H);
+  // Paper texture - subtle noise
+  X.globalAlpha = 0.03;
+  for (let i = 0; i < 200; i++) {
+    X.fillStyle = Math.random() > 0.5 ? COL.brown : COL.ochre;
+    const s = Math.random() * 8 + 2;
+    X.fillRect(Math.random() * W, Math.random() * H, s, s * 0.5);
+  }
+  X.globalAlpha = 1;
+  // Decorative border
+  X.strokeStyle = COL.inkLight;
+  X.lineWidth = 3 * SC;
+  X.strokeRect(10 * SC, 10 * SC, W - 20 * SC, H - 20 * SC);
+  X.strokeRect(14 * SC, 14 * SC, W - 28 * SC, H - 28 * SC);
+}
+
+function drawWave(x, y, amp, len, color) {
+  X.save();
+  X.strokeStyle = color || COL.blue;
+  X.lineWidth = 2 * SC;
+  X.beginPath();
+  for (let i = 0; i <= len; i += 3) {
+    const px = x + i;
+    const py = y + Math.sin(i * 0.05 + battleTimer * 2) * amp;
+    i === 0 ? X.moveTo(px, py) : X.lineTo(px, py);
+  }
+  X.stroke();
+  X.restore();
+}
+
+function drawCloud(cx, cy, r) {
+  X.save();
+  X.fillStyle = COL.cloud;
+  X.globalAlpha = 0.6;
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    X.beginPath();
+    X.arc(cx + Math.cos(a) * r * 0.5, cy + Math.sin(a) * r * 0.4, r * 0.6, 0, Math.PI * 2);
+    X.fill();
+  }
+  X.globalAlpha = 1;
+  X.restore();
+}
+
+function drawScrollBorder(x, y, w, h) {
+  // Scroll-like frame
+  X.save();
+  X.fillStyle = COL.brown;
+  X.fillRect(x - 5, y - 5, w + 10, h + 10);
+  X.fillStyle = COL.paper;
+  X.fillRect(x, y, w, h);
+  // Decorative top/bottom rollers
+  const rollerH = 8 * SC;
+  X.fillStyle = COL.inkLight;
+  X.fillRect(x - 8, y - rollerH, w + 16, rollerH);
+  X.fillRect(x - 8, y + h, w + 16, rollerH);
+  X.fillStyle = COL.gold;
+  X.beginPath(); X.arc(x - 8, y - rollerH / 2, rollerH * 0.6, 0, Math.PI * 2); X.fill();
+  X.beginPath(); X.arc(x + w + 8, y - rollerH / 2, rollerH * 0.6, 0, Math.PI * 2); X.fill();
+  X.beginPath(); X.arc(x - 8, y + h + rollerH / 2, rollerH * 0.6, 0, Math.PI * 2); X.fill();
+  X.beginPath(); X.arc(x + w + 8, y + h + rollerH / 2, rollerH * 0.6, 0, Math.PI * 2); X.fill();
+  X.restore();
+}
+
+// ── Character Drawing ──
+function drawCharacter(f, highlight, flip) {
+  const s = 40 * SC;
+  const cx = f.x, cy = f.y;
+  const dir = flip ? -1 : 1;
+  const bob = Math.sin(f.bobPhase) * 3 * SC;
+  const flash = f.hitFlash > 0;
+
+  X.save();
+  X.translate(cx, cy + bob);
+  X.scale(dir, 1);
+
+  // Glow for active
+  if (highlight) {
+    X.shadowColor = f.team === 'red' ? COL.red : COL.blue;
+    X.shadowBlur = 15;
+  }
+
+  const c = f.char;
+  const baseColor = flash ? '#FFF' : c.color;
+  const skinColor = flash ? '#FFF' : COL.skin;
+
+  // Body based on type
+  if (c.bodyType === 'sumo') {
+    // Big round body
+    X.fillStyle = skinColor;
+    X.beginPath(); X.ellipse(0, 0, s * 0.8, s * 0.9, 0, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2.5 * SC; X.stroke();
+    // Mawashi (belt)
+    X.fillStyle = flash ? '#FFF' : COL.ochre;
+    X.fillRect(-s * 0.6, s * 0.2, s * 1.2, s * 0.3);
+    X.strokeRect(-s * 0.6, s * 0.2, s * 1.2, s * 0.3);
+    // Head
+    X.fillStyle = skinColor;
+    X.beginPath(); X.arc(0, -s * 0.8, s * 0.4, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Topknot
+    X.fillStyle = COL.ink;
+    X.beginPath(); X.ellipse(0, -s * 1.15, s * 0.15, s * 0.1, 0, 0, Math.PI * 2); X.fill();
+  } else if (c.bodyType === 'samurai') {
+    // Hakama/armor body
+    X.fillStyle = baseColor;
+    X.beginPath(); X.moveTo(-s * 0.5, -s * 0.3); X.lineTo(s * 0.5, -s * 0.3);
+    X.lineTo(s * 0.6, s * 0.8); X.lineTo(-s * 0.6, s * 0.8); X.closePath(); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2.5 * SC; X.stroke();
+    // Shoulder plates
+    X.fillStyle = flash ? '#FFF' : COL.gold;
+    X.fillRect(-s * 0.65, -s * 0.35, s * 0.3, s * 0.15);
+    X.fillRect(s * 0.35, -s * 0.35, s * 0.3, s * 0.15);
+    // Head with helmet
+    X.fillStyle = skinColor;
+    X.beginPath(); X.arc(0, -s * 0.6, s * 0.3, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    X.fillStyle = baseColor;
+    X.beginPath(); X.moveTo(-s * 0.4, -s * 0.7); X.lineTo(0, -s * 1.0);
+    X.lineTo(s * 0.4, -s * 0.7); X.closePath(); X.fill(); X.stroke();
+    // Crest
+    X.fillStyle = COL.gold;
+    X.beginPath(); X.arc(0, -s * 0.95, s * 0.08, 0, Math.PI * 2); X.fill();
+  } else if (c.bodyType === 'ninja') {
+    // Slim dark body
+    X.fillStyle = baseColor;
+    X.beginPath(); X.moveTo(-s * 0.3, -s * 0.4); X.lineTo(s * 0.3, -s * 0.4);
+    X.lineTo(s * 0.35, s * 0.7); X.lineTo(-s * 0.35, s * 0.7); X.closePath(); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Scarf
+    X.fillStyle = flash ? '#FFF' : COL.red;
+    X.fillRect(-s * 0.35, -s * 0.45, s * 0.7, s * 0.12);
+    // Head (masked)
+    X.fillStyle = baseColor;
+    X.beginPath(); X.arc(0, -s * 0.65, s * 0.25, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.stroke();
+    // Eyes only
+    X.fillStyle = '#FFF';
+    X.fillRect(-s * 0.15, -s * 0.7, s * 0.1, s * 0.05);
+    X.fillRect(s * 0.05, -s * 0.7, s * 0.1, s * 0.05);
+  } else if (c.bodyType === 'monk') {
+    // Round robed body
+    X.fillStyle = flash ? '#FFF' : COL.ochre;
+    X.beginPath(); X.ellipse(0, 0.1 * s, s * 0.5, s * 0.6, 0, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Beads
+    X.strokeStyle = flash ? '#FFF' : COL.brown;
+    X.lineWidth = 3 * SC;
+    X.beginPath(); X.arc(0, -s * 0.2, s * 0.35, -0.5, Math.PI + 0.5); X.stroke();
+    // Bald head
+    X.fillStyle = skinColor;
+    X.beginPath(); X.arc(0, -s * 0.6, s * 0.3, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+  } else if (c.bodyType === 'merchant') {
+    // Fancy kimono
+    X.fillStyle = baseColor;
+    X.beginPath(); X.moveTo(-s * 0.4, -s * 0.3); X.lineTo(s * 0.4, -s * 0.3);
+    X.lineTo(s * 0.55, s * 0.8); X.lineTo(-s * 0.55, s * 0.8); X.closePath(); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Obi (belt)
+    X.fillStyle = flash ? '#FFF' : COL.gold;
+    X.fillRect(-s * 0.45, s * 0.1, s * 0.9, s * 0.15);
+    // Pattern on kimono
+    X.strokeStyle = flash ? '#FFF' : COL.ochreLight;
+    X.lineWidth = 1;
+    for (let i = -3; i < 4; i++) { X.beginPath(); X.arc(i * s * 0.15, s * 0.4, s * 0.06, 0, Math.PI * 2); X.stroke(); }
+    // Head
+    X.fillStyle = skinColor;
+    X.beginPath(); X.arc(0, -s * 0.55, s * 0.28, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Hat
+    X.fillStyle = COL.ink;
+    X.beginPath(); X.ellipse(0, -s * 0.8, s * 0.25, s * 0.08, 0, 0, Math.PI * 2); X.fill();
+  } else { // farmer
+    // Simple robe
+    X.fillStyle = baseColor;
+    X.beginPath(); X.moveTo(-s * 0.4, -s * 0.3); X.lineTo(s * 0.4, -s * 0.3);
+    X.lineTo(s * 0.45, s * 0.8); X.lineTo(-s * 0.45, s * 0.8); X.closePath(); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Straw belt
+    X.fillStyle = flash ? '#FFF' : COL.ochreLight;
+    X.fillRect(-s * 0.4, s * 0.15, s * 0.8, s * 0.1);
+    // Head
+    X.fillStyle = skinColor;
+    X.beginPath(); X.arc(0, -s * 0.55, s * 0.27, 0, Math.PI * 2); X.fill();
+    X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    // Straw hat
+    X.fillStyle = flash ? '#FFF' : '#C8B07A';
+    X.beginPath(); X.moveTo(-s * 0.45, -s * 0.65); X.lineTo(0, -s * 1.05);
+    X.lineTo(s * 0.45, -s * 0.65); X.closePath(); X.fill();
+    X.strokeStyle = COL.ink; X.stroke();
+  }
+
+  // Face (if not ninja)
+  if (c.bodyType !== 'ninja') {
+    const fy = c.bodyType === 'sumo' ? -s * 0.8 : c.bodyType === 'monk' ? -s * 0.6 : -s * 0.55;
+    const fs = c.bodyType === 'sumo' ? s * 0.12 : s * 0.08;
+    // Eyes
+    X.fillStyle = COL.ink;
+    X.beginPath(); X.arc(-fs, fy - fs * 0.3, fs * 0.4, 0, Math.PI * 2); X.fill();
+    X.beginPath(); X.arc(fs, fy - fs * 0.3, fs * 0.4, 0, Math.PI * 2); X.fill();
+    // Mouth
+    if (f.charging) {
+      // Straining face
+      X.beginPath(); X.arc(0, fy + fs * 0.8, fs * 0.5, 0, Math.PI * 2);
+      X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    } else {
+      X.beginPath(); X.arc(0, fy + fs * 0.5, fs * 0.4, 0, Math.PI);
+      X.strokeStyle = COL.ink; X.lineWidth = 2 * SC; X.stroke();
+    }
+  }
+
+  // Charging indicator
+  if (f.charging) {
+    X.fillStyle = `rgba(255, 200, 50, ${0.3 + f.charge * 0.3})`;
+    X.beginPath();
+    X.arc(0, s * 0.8, s * 0.3 + f.charge * s * 0.4, 0, Math.PI * 2);
+    X.fill();
+    // Sweat drops
+    const sd = Math.sin(battleTimer * 10) * s * 0.1;
+    X.fillStyle = COL.blueLight;
+    X.beginPath(); X.arc(-s * 0.3, -s * 0.5 + sd, s * 0.06, 0, Math.PI * 2); X.fill();
+    X.beginPath(); X.arc(s * 0.25, -s * 0.4 + sd * 0.7, s * 0.05, 0, Math.PI * 2); X.fill();
+  }
+
+  // Defense visual
+  if (f.defending && f.defTimer > 0) {
+    const def = DEFENSES[f.defType];
+    X.globalAlpha = Math.min(f.defTimer * 3, 1);
+    if (f.defType === 0) {
+      // Fan
+      X.fillStyle = COL.white;
+      X.beginPath();
+      X.moveTo(s * 0.5, -s * 0.2);
+      for (let a = -0.8; a <= 0.8; a += 0.1) {
+        X.lineTo(s * 0.5 + Math.cos(a) * s * 0.6, -s * 0.2 + Math.sin(a) * s * 0.5);
+      }
+      X.closePath(); X.fill();
+      X.strokeStyle = COL.red; X.lineWidth = 1.5 * SC; X.stroke();
+    } else if (f.defType === 1) {
+      // Electric fan circle
+      X.strokeStyle = COL.grey;
+      X.lineWidth = 3 * SC;
+      X.beginPath(); X.arc(s * 0.6, 0, s * 0.4, 0, Math.PI * 2); X.stroke();
+      // Blades
+      for (let b = 0; b < 3; b++) {
+        const ba = battleTimer * 15 + b * Math.PI * 2 / 3;
+        X.fillStyle = COL.grey;
+        X.beginPath();
+        X.moveTo(s * 0.6, 0);
+        X.lineTo(s * 0.6 + Math.cos(ba) * s * 0.35, Math.sin(ba) * s * 0.35);
+        X.lineTo(s * 0.6 + Math.cos(ba + 0.3) * s * 0.3, Math.sin(ba + 0.3) * s * 0.3);
+        X.closePath(); X.fill();
+      }
+    } else {
+      // Cloth
+      X.fillStyle = COL.white;
+      X.globalAlpha *= 0.7;
+      X.beginPath();
+      X.moveTo(s * 0.3, -s * 0.5);
+      X.quadraticCurveTo(s * 0.7, 0, s * 0.3, s * 0.5);
+      X.quadraticCurveTo(s * 0.5, 0, s * 0.3, -s * 0.5);
+      X.fill();
+    }
+    X.globalAlpha = 1;
+  }
+
+  // Taro boost indicator
+  if (f.taroBoost > 0) {
+    X.fillStyle = COL.fartGreen;
+    X.globalAlpha = 0.5 + Math.sin(battleTimer * 8) * 0.3;
+    X.beginPath(); X.arc(0, -s * 1.2, s * 0.15, 0, Math.PI * 2); X.fill();
+    X.globalAlpha = 1;
+    drawBrushText('芋', 0, -s * 1.2, 14 * SC, COL.ink, 'center');
+  }
+
+  X.restore();
+
+  // HP Bar (outside transform)
+  const barW = 50 * SC, barH = 6 * SC;
+  const barX = cx - barW / 2;
+  const barY = cy + bob - 55 * SC;
+  X.fillStyle = COL.inkLight;
+  X.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+  X.fillStyle = COL.paper;
+  X.fillRect(barX, barY, barW, barH);
+  const hpRatio = f.hp / f.maxHp;
+  X.fillStyle = hpRatio > 0.5 ? COL.green : hpRatio > 0.25 ? COL.ochre : COL.red;
+  X.fillRect(barX, barY, barW * hpRatio, barH);
+
+  // Stamina bar (thin, below HP)
+  const sBarY = barY + barH + 2;
+  X.fillStyle = COL.inkLight;
+  X.fillRect(barX - 1, sBarY - 1, barW + 2, 3 * SC + 2);
+  X.fillStyle = COL.paper;
+  X.fillRect(barX, sBarY, barW, 3 * SC);
+  X.fillStyle = COL.blueLight;
+  X.fillRect(barX, sBarY, barW * (f.stamina / f.maxStamina), 3 * SC);
+
+  // Name
+  if (!f.alive) {
+    X.globalAlpha = 0.4;
+  }
+  drawBrushText(c.name, cx, cy + bob + 50 * SC, 13 * SC, highlight ? (f.team === 'red' ? COL.red : COL.blue) : COL.inkLight, 'center');
+  X.globalAlpha = 1;
+
+  // Dead X
+  if (!f.alive) {
+    X.strokeStyle = COL.red;
+    X.lineWidth = 4 * SC;
+    X.beginPath(); X.moveTo(cx - 20 * SC, cy - 20 * SC); X.lineTo(cx + 20 * SC, cy + 20 * SC); X.stroke();
+    X.beginPath(); X.moveTo(cx + 20 * SC, cy - 20 * SC); X.lineTo(cx - 20 * SC, cy + 20 * SC); X.stroke();
+  }
+}
+
+// ── Fart Projectile Drawing ──
+function drawFartCloud(fart) {
+  const { x, y, power, age, team } = fart;
+  const size = (20 + power * 60) * SC;
+  const alpha = Math.max(0, 1 - age / fart.lifetime);
+
+  X.save();
+  X.globalAlpha = alpha * 0.7;
+
+  // Ukiyo-e wind swirl pattern
+  const dir = team === 'red' ? 1 : -1;
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + age * 3;
+    const r = size * (0.3 + i * 0.15);
+    const cx = x + Math.cos(a) * r * 0.5 * dir;
+    const cy = y + Math.sin(a) * r * 0.4;
+
+    // Cloud puff
+    const grad = X.createRadialGradient(cx, cy, 0, cx, cy, size * 0.4);
+    grad.addColorStop(0, power > 0.7 ? COL.fartBrown : power > 0.4 ? COL.fartYellow : COL.fartGreen);
+    grad.addColorStop(1, 'rgba(200,180,140,0)');
+    X.fillStyle = grad;
+    X.beginPath();
+    X.arc(cx, cy, size * 0.4, 0, Math.PI * 2);
+    X.fill();
+  }
+
+  // Swirl lines (ukiyo-e style)
+  X.strokeStyle = COL.inkLight;
+  X.lineWidth = 1.5 * SC;
+  X.globalAlpha = alpha * 0.4;
+  for (let i = 0; i < 3; i++) {
+    X.beginPath();
+    const startA = age * 2 + i * 2;
+    for (let t = 0; t < 20; t++) {
+      const sa = startA + t * 0.3;
+      const sr = size * 0.1 + t * size * 0.03;
+      const sx = x + Math.cos(sa) * sr * dir;
+      const sy = y + Math.sin(sa) * sr * 0.6;
+      t === 0 ? X.moveTo(sx, sy) : X.lineTo(sx, sy);
+    }
+    X.stroke();
+  }
+
+  // Stink lines
+  X.globalAlpha = alpha * 0.5;
+  X.strokeStyle = COL.fartGreen;
+  X.lineWidth = 2 * SC;
+  for (let i = 0; i < 3; i++) {
+    const sy = y - size * 0.5 + i * size * 0.3;
+    X.beginPath();
+    for (let t = 0; t < 20; t++) {
+      const sx = x + t * 3 * dir + Math.sin(t * 0.5 + age * 5) * 5;
+      const ssy = sy + Math.cos(t * 0.3 + age * 3) * 8;
+      t === 0 ? X.moveTo(sx, ssy) : X.lineTo(sx, ssy);
+    }
+    X.stroke();
+  }
+
+  X.restore();
+}
+
+// ── Particle System ──
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 200,
+      vy: (Math.random() - 0.5) * 200 - 50,
+      life: 0.5 + Math.random() * 0.5,
+      maxLife: 0.5 + Math.random() * 0.5,
+      size: 3 + Math.random() * 5,
+      color
+    });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 100 * dt; // gravity
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    X.globalAlpha = p.life / p.maxLife;
+    X.fillStyle = p.color;
+    X.beginPath(); X.arc(p.x, p.y, p.size * SC, 0, Math.PI * 2); X.fill();
+  });
+  X.globalAlpha = 1;
+}
+
+// ── Battle Background ──
+function drawBattleBG() {
+  drawPaperBG();
+
+  // Mountains in distance
+  X.fillStyle = COL.paperDark;
+  X.beginPath();
+  X.moveTo(0, H * 0.45);
+  for (let i = 0; i <= W; i += 50) {
+    X.lineTo(i, H * 0.35 + Math.sin(i * 0.003) * H * 0.08 + Math.sin(i * 0.007) * H * 0.04);
+  }
+  X.lineTo(W, H); X.lineTo(0, H); X.closePath(); X.fill();
+
+  // Ground
+  X.fillStyle = COL.ochreLight;
+  X.globalAlpha = 0.3;
+  X.fillRect(0, H * 0.7, W, H * 0.3);
+  X.globalAlpha = 1;
+
+  // Stylized waves at bottom
+  X.strokeStyle = COL.blue;
+  X.lineWidth = 1.5 * SC;
+  X.globalAlpha = 0.2;
+  for (let row = 0; row < 3; row++) {
+    const wy = H * 0.85 + row * 15 * SC;
+    X.beginPath();
+    for (let i = 0; i <= W; i += 3) {
+      const py = wy + Math.sin(i * 0.02 + battleTimer + row) * 5 * SC;
+      i === 0 ? X.moveTo(i, py) : X.lineTo(i, py);
+    }
+    X.stroke();
+  }
+  X.globalAlpha = 1;
+
+  // Decorative clouds
+  drawCloud(W * 0.15, H * 0.12, 40 * SC);
+  drawCloud(W * 0.75, H * 0.08, 35 * SC);
+  drawCloud(W * 0.5, H * 0.15, 30 * SC);
+
+  // Bamboo on sides
+  X.strokeStyle = COL.green;
+  X.lineWidth = 4 * SC;
+  X.globalAlpha = 0.3;
+  [W * 0.03, W * 0.06, W * 0.94, W * 0.97].forEach(bx => {
+    X.beginPath(); X.moveTo(bx, H); X.lineTo(bx + Math.sin(battleTimer * 0.5) * 5, H * 0.1); X.stroke();
+  });
+  X.globalAlpha = 1;
+
+  // Team labels
+  drawBrushText('赤組', W * 0.08, H * 0.04 + 15 * SC, 22 * SC, COL.red, 'center');
+  drawBrushText('青組', W * 0.92, H * 0.04 + 15 * SC, 22 * SC, COL.blue, 'center');
+
+  // VS
+  drawBrushText('⚔', W * 0.5, H * 0.05 + 12 * SC, 20 * SC, COL.gold, 'center');
+}
+
+// ── Power Meter ──
+function drawPowerMeter(f, x, y) {
+  if (!f.charging) return;
+  const w = 80 * SC, h = 12 * SC;
+  X.fillStyle = COL.ink;
+  X.fillRect(x - w / 2 - 2, y - 2, w + 4, h + 4);
+  X.fillStyle = COL.paper;
+  X.fillRect(x - w / 2, y, w, h);
+
+  // Wave-pattern fill
+  const fillW = w * f.charge;
+  X.save();
+  X.beginPath();
+  X.rect(x - w / 2, y, fillW, h);
+  X.clip();
+  const color = f.charge < 0.4 ? COL.fartGreen : f.charge < 0.7 ? COL.ochre : COL.red;
+  X.fillStyle = color;
+  X.fillRect(x - w / 2, y, fillW, h);
+  // Wave overlay
+  X.strokeStyle = COL.paper;
+  X.lineWidth = 1;
+  X.beginPath();
+  for (let i = 0; i < fillW; i += 2) {
+    const py = y + h / 2 + Math.sin(i * 0.15 + battleTimer * 8) * h * 0.3;
+    i === 0 ? X.moveTo(x - w / 2 + i, py) : X.lineTo(x - w / 2 + i, py);
+  }
+  X.stroke();
+  X.restore();
+
+  // Percentage text
+  drawBrushText(Math.floor(f.charge * 100) + '%', x, y + h + 12 * SC, 11 * SC, COL.ink, 'center');
+}
+
+// ── Aim Indicator ──
+function drawAimIndicator(f) {
+  if (!f.charging) return;
+  const dir = f.team === 'red' ? 1 : -1;
+  const len = 60 * SC;
+  const angle = f.aimY * Math.PI * 0.25; // max 45 degrees
+  const ex = f.x + Math.cos(angle) * len * dir;
+  const ey = f.y + Math.sin(angle) * len;
+
+  X.save();
+  X.strokeStyle = COL.red;
+  X.lineWidth = 2 * SC;
+  X.setLineDash([5 * SC, 5 * SC]);
+  X.beginPath();
+  X.moveTo(f.x + 30 * SC * dir, f.y);
+  X.lineTo(ex, ey);
+  X.stroke();
+  X.setLineDash([]);
+  // Arrow head
+  X.fillStyle = COL.red;
+  X.beginPath();
+  X.arc(ex, ey, 4 * SC, 0, Math.PI * 2);
+  X.fill();
+  X.restore();
+}
+
+// ══════════════════════════
+// SCREEN: TITLE
+// ══════════════════════════
+let titleButtons = [];
+let titleWavePhase = 0;
+
+function updateTitle() {
+  titleWavePhase += dt;
+  if (mouseClick) {
+    initAudio();
+    const mx = mouseClick.x, my = mouseClick.y;
+    for (const btn of titleButtons) {
+      if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
+        if (btn.action === 'single') { gameMode = 0; startSelect(); }
+        else if (btn.action === 'two') { gameMode = 1; startSelect(); }
+        else if (btn.action === 'howto') { state = STATE.HOWTO; }
+      }
+    }
+    mouseClick = null;
+  }
+}
+
+function drawTitle() {
+  drawPaperBG();
+
+  // Decorative waves at bottom
+  X.strokeStyle = COL.blue;
+  X.lineWidth = 2 * SC;
+  X.globalAlpha = 0.3;
+  for (let row = 0; row < 5; row++) {
+    const wy = H * 0.75 + row * 12 * SC;
+    X.beginPath();
+    for (let i = 0; i <= W; i += 3) {
+      const py = wy + Math.sin(i * 0.015 + titleWavePhase * 1.5 + row * 0.5) * 8 * SC;
+      i === 0 ? X.moveTo(i, py) : X.lineTo(i, py);
+    }
+    X.stroke();
+  }
+  X.globalAlpha = 1;
+
+  // Clouds
+  drawCloud(W * 0.2, H * 0.15, 50 * SC);
+  drawCloud(W * 0.8, H * 0.1, 40 * SC);
+  drawCloud(W * 0.5, H * 0.2, 35 * SC);
+
+  // Main title
+  const titleY = H * 0.22;
+  drawBrushText('屁合戰', W / 2, titleY, Math.min(100 * SC, W * 0.15), COL.ink, 'center');
+  drawBrushText('He-Gassen', W / 2, titleY + 55 * SC, 24 * SC, COL.inkLight, 'center');
+  // Subtitle
+  drawBrushText('〜 放屁合戦絵巻 〜', W / 2, titleY + 90 * SC, 16 * SC, COL.brown, 'center');
+
+  // Decorative line
+  X.strokeStyle = COL.gold;
+  X.lineWidth = 2 * SC;
+  X.beginPath();
+  X.moveTo(W * 0.3, titleY + 115 * SC);
+  X.lineTo(W * 0.7, titleY + 115 * SC);
+  X.stroke();
+
+  // Buttons
+  titleButtons = [];
+  const btnW = 220 * SC, btnH = 50 * SC;
+  const btnX = W / 2 - btnW / 2;
+  const btnStartY = H * 0.52;
+  const btnGap = 65 * SC;
+
+  const btns = [
+    { label: '一人遊び', sub: 'Single Player', action: 'single' },
+    { label: '二人対戦', sub: 'Two Player', action: 'two' },
+    { label: '遊び方', sub: 'How to Play', action: 'howto' },
+  ];
+
+  btns.forEach((b, i) => {
+    const by = btnStartY + i * btnGap;
+    const hover = mouseClick === null; // can't easily detect hover on mobile
+    // Button background
+    X.fillStyle = COL.paperDark;
+    X.fillRect(btnX, by, btnW, btnH);
+    X.strokeStyle = COL.ink;
+    X.lineWidth = 2 * SC;
+    X.strokeRect(btnX, by, btnW, btnH);
+    // Inner border
+    X.strokeStyle = COL.gold;
+    X.lineWidth = 1;
+    X.strokeRect(btnX + 4, by + 4, btnW - 8, btnH - 8);
+    // Text
+    drawBrushText(b.label, W / 2, by + btnH * 0.38, 22 * SC, COL.ink, 'center');
+    drawBrushText(b.sub, W / 2, by + btnH * 0.72, 11 * SC, COL.grey, 'center');
+    titleButtons.push({ x: btnX, y: by, w: btnW, h: btnH, action: b.action });
+  });
+
+  // Footer
+  drawBrushText('江戸時代の名作「放屁合戦」をゲーム化', W / 2, H * 0.94, 12 * SC, COL.grey, 'center');
+}
+
+// ══════════════════════════
+// SCREEN: HOW TO PLAY
+// ══════════════════════════
+function updateHowTo() {
+  if (mouseClick) {
+    initAudio();
+    // Back button area (bottom center)
+    const bx = W / 2 - 100 * SC, by = H * 0.88, bw = 200 * SC, bh = 45 * SC;
+    if (mouseClick.x >= bx && mouseClick.x <= bx + bw && mouseClick.y >= by && mouseClick.y <= by + bh) {
+      state = STATE.TITLE;
+    }
+    mouseClick = null;
+  }
+}
+
+function drawHowTo() {
+  drawPaperBG();
+  drawBrushText('遊び方', W / 2, H * 0.08, 36 * SC, COL.ink, 'center');
+  drawBrushText('How to Play', W / 2, H * 0.08 + 30 * SC, 14 * SC, COL.grey, 'center');
+
+  const lines = [
+    ['🎯 目的', '相手チーム3人のHPをゼロにせよ！', 'Reduce all 3 enemy HP to zero!'],
+    ['💨 攻撃', 'スペース長押しで蓄力 → 離すと発射', 'Hold SPACE to charge, release to fire!'],
+    ['🎯 照準', 'WASD / 矢印キーで方向調整', 'WASD or Arrow Keys to aim'],
+    ['🛡 防御', 'D: 切替 / F: 発動（扇子・電風扇・布）', 'D: cycle defense / F: activate'],
+    ['🔄 交代', 'Tab: キャラ切り替え', 'Tab: switch character'],
+    ['⚡ スタミナ', '攻撃・防御で消費、自動回復', 'Spent on attack/defend, regenerates'],
+  ];
+
+  const startY = H * 0.2;
+  const lineH = (H * 0.65) / lines.length;
+  lines.forEach((l, i) => {
+    const ly = startY + i * lineH;
+    drawBrushText(l[0], W * 0.12, ly, 18 * SC, COL.red, 'left');
+    drawBrushText(l[1], W * 0.22, ly, 15 * SC, COL.ink, 'left');
+    drawBrushText(l[2], W * 0.22, ly + 20 * SC, 10 * SC, COL.grey, 'left');
+  });
+
+  // Two-player controls
+  drawBrushText('二人対戦: P1=WASD/Space/Q/E/Tab  P2=矢印/Enter/[/]/BS', W / 2, H * 0.84, 12 * SC, COL.inkLight, 'center');
+
+  // Back button
+  const bx = W / 2 - 100 * SC, by = H * 0.88, bw = 200 * SC, bh = 45 * SC;
+  X.fillStyle = COL.paperDark;
+  X.fillRect(bx, by, bw, bh);
+  X.strokeStyle = COL.ink; X.lineWidth = 2 * SC;
+  X.strokeRect(bx, by, bw, bh);
+  drawBrushText('戻る / Back', W / 2, by + bh / 2, 18 * SC, COL.ink, 'center');
+}
+
+// ══════════════════════════
+// SCREEN: CHARACTER SELECT
+// ══════════════════════════
+let selectButtons = [];
+
+function startSelect() {
+  selectPhase = 0;
+  redTeam = []; blueTeam = [];
+  selectCursor = 0;
+  state = STATE.SELECT;
+}
+
+function updateSelect() {
+  if (mouseClick) {
+    initAudio();
+    const mx = mouseClick.x, my = mouseClick.y;
+    for (const btn of selectButtons) {
+      if (mx >= btn.x && mx <= btn.x + btn.w && my >= btn.y && my <= btn.y + btn.h) {
+        if (btn.action === 'char') {
+          const cid = btn.charId;
+          if (selectPhase === 0 && redTeam.length < 3) {
+            if (!redTeam.includes(cid)) {
+              redTeam.push(cid);
+              if (redTeam.length === 3) {
+                if (gameMode === 0) {
+                  // AI picks random different characters
+                  const available = [0,1,2,3,4,5].filter(c => !redTeam.includes(c) || true); // AI can pick same
+                  while (blueTeam.length < 3) {
+                    blueTeam.push(available[Math.floor(Math.random() * available.length)]);
+                  }
+                  startBattle();
+                } else {
+                  selectPhase = 1;
+                }
+              }
+            }
+          } else if (selectPhase === 1 && blueTeam.length < 3) {
+            if (!blueTeam.includes(cid)) {
+              blueTeam.push(cid);
+              if (blueTeam.length === 3) startBattle();
+            }
+          }
+        } else if (btn.action === 'back') {
+          state = STATE.TITLE;
+        }
+      }
+    }
+    mouseClick = null;
+  }
+}
+
+function drawSelect() {
+  drawPaperBG();
+  selectButtons = [];
+
+  // Header
+  const picking = selectPhase === 0 ? '赤組' : '青組';
+  const pickColor = selectPhase === 0 ? COL.red : COL.blue;
+  drawBrushText('武将選択', W / 2, H * 0.06, 30 * SC, COL.ink, 'center');
+  drawBrushText(`${picking} — キャラクターを3人選べ`, W / 2, H * 0.06 + 32 * SC, 16 * SC, pickColor, 'center');
+
+  // Character cards
+  const cols = 3, rows = 2;
+  const cardW = Math.min(180 * SC, (W - 80 * SC) / cols);
+  const cardH = Math.min(200 * SC, (H * 0.6) / rows);
+  const gap = 15 * SC;
+  const totalW = cols * cardW + (cols - 1) * gap;
+  const startX = (W - totalW) / 2;
+  const startY = H * 0.17;
+
+  CHARS.forEach((c, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    const cx = startX + col * (cardW + gap);
+    const cy = startY + row * (cardH + gap);
+    const selected = redTeam.includes(i) || blueTeam.includes(i);
+
+    // Card bg
+    X.fillStyle = selected ? '#DDD' : COL.paper;
+    X.fillRect(cx, cy, cardW, cardH);
+    X.strokeStyle = selected ? COL.grey : COL.ink;
+    X.lineWidth = 2 * SC;
+    X.strokeRect(cx, cy, cardW, cardH);
+
+    if (selected) {
+      X.globalAlpha = 0.5;
+      const teamColor = redTeam.includes(i) ? COL.red : COL.blue;
+      drawBrushText('選択済', cx + cardW / 2, cy + cardH / 2, 20 * SC, teamColor, 'center');
+      X.globalAlpha = 1;
+    }
+
+    // Mini character
+    const tempF = { char: c, x: cx + cardW / 2, y: cy + cardH * 0.35, bobPhase: 0, hitFlash: 0, charging: false, defending: false, alive: true, team: 'red', hp: 1, maxHp: 1, stamina: 1, maxStamina: 1, taroBoost: 0, defType: 0, defTimer: 0 };
+    X.save();
+    const miniSC = SC * 0.7;
+    drawCharacter(tempF, false, false);
+    X.restore();
+
+    // Name
+    drawBrushText(c.name, cx + cardW / 2, cy + cardH * 0.68, 16 * SC, COL.ink, 'center');
+    drawBrushText(c.sub, cx + cardW / 2, cy + cardH * 0.78, 10 * SC, COL.grey, 'center');
+
+    // Stats bars
+    const statY = cy + cardH * 0.84;
+    const statW = cardW * 0.7;
+    const statX = cx + (cardW - statW) / 2;
+    // Power
+    X.fillStyle = COL.red;
+    X.fillRect(statX, statY, statW * (c.power / 1.5), 3 * SC);
+    drawBrushText('力', statX - 10 * SC, statY + 1.5 * SC, 8 * SC, COL.ink, 'center');
+    // Speed
+    X.fillStyle = COL.blue;
+    X.fillRect(statX, statY + 6 * SC, statW * (c.chargeSpd / 1.8), 3 * SC);
+    drawBrushText('速', statX - 10 * SC, statY + 7.5 * SC, 8 * SC, COL.ink, 'center');
+
+    if (!selected) {
+      selectButtons.push({ x: cx, y: cy, w: cardW, h: cardH, action: 'char', charId: i });
+    }
+  });
+
+  // Selected display
+  const selY = H * 0.82;
+  drawBrushText('赤組: ' + redTeam.map(i => CHARS[i].name).join(' / '), W * 0.3, selY, 14 * SC, COL.red, 'center');
+  drawBrushText('青組: ' + blueTeam.map(i => CHARS[i].name).join(' / '), W * 0.7, selY, 14 * SC, COL.blue, 'center');
+
+  // Back button
+  const bx = 20 * SC, by = H * 0.92, bw = 120 * SC, bh = 35 * SC;
+  X.fillStyle = COL.paperDark;
+  X.fillRect(bx, by, bw, bh);
+  X.strokeStyle = COL.ink; X.lineWidth = 2 * SC;
+  X.strokeRect(bx, by, bw, bh);
+  drawBrushText('戻る', bx + bw / 2, by + bh / 2, 16 * SC, COL.ink, 'center');
+  selectButtons.push({ x: bx, y: by, w: bw, h: bh, action: 'back' });
+}
+
+// ══════════════════════════
+// SCREEN: BATTLE
+// ══════════════════════════
+function startBattle() {
+  state = STATE.BATTLE;
+  initBattle();
+}
+
+// Find next alive fighter
+function nextAlive(team, current) {
+  const fighters = team === 'red' ? redFighters : blueFighters;
+  for (let i = 1; i <= 3; i++) {
+    const idx = (current + i) % 3;
+    if (fighters[idx].alive) return idx;
+  }
+  return current;
+}
+
+function fireFart(f) {
+  if (f.charge < 0.05) return;
+  const power = f.charge * f.char.power * (1 + f.taroBoost);
+  const dir = f.team === 'red' ? 1 : -1;
+  const speed = 250 + power * 150;
+  const angle = f.aimY * Math.PI * 0.25;
+  playFart(f.charge);
+  farts.push({
+    x: f.x + 40 * SC * dir,
+    y: f.y,
+    vx: Math.cos(angle) * speed * dir,
+    vy: Math.sin(angle) * speed,
+    power: f.charge,
+    damage: 10 + power * 40,
+    spread: f.char.spread,
+    team: f.team,
+    age: 0,
+    lifetime: 1.5 + f.charge * 1.0,
+    hitRadius: (15 + f.charge * 35) * SC,
+  });
+  f.stamina = Math.max(0, f.stamina - (10 + f.charge * 25));
+  f.charge = 0;
+  f.charging = false;
+  if (f.taroBoost > 0) f.taroBoost = Math.max(0, f.taroBoost - 0.5);
+  spawnParticles(f.x + 30 * SC * dir, f.y, COL.fartGreen, 8);
+}
+
+function activateDefense(f) {
+  if (f.defCooldown > 0 || f.stamina < DEFENSES[f.defType].staminaCost) return;
+  f.defending = true;
+  f.defTimer = 0.5 + DEFENSES[f.defType].speed * 0.3;
+  f.stamina -= DEFENSES[f.defType].staminaCost;
+  f.defCooldown = 1.0 / DEFENSES[f.defType].speed;
+  playDefend(f.defType);
+}
+
+function useTaro(f) {
+  if (f.char.special !== 'taro' || f.taroTimer > 0 || f.stamina < 20) return;
+  f.taroBoost = 1.0;
+  f.taroTimer = 5.0;
+  f.stamina -= 20;
+  spawnParticles(f.x, f.y - 30 * SC, COL.ochre, 10);
+}
+
+// AI logic
+let aiTimer = 0;
+let aiAction = null;
+let aiChargeTime = 0;
+
+function updateAI() {
+  if (gameMode !== 0) return;
+  aiTimer -= dt;
+  if (aiTimer > 0) return;
+
+  const f = blueFighters[activeBlue];
+  if (!f.alive) {
+    activeBlue = nextAlive('blue', activeBlue);
+    aiTimer = 0.5;
+    return;
+  }
+
+  if (aiAction === 'charging') {
+    aiChargeTime -= dt;
+    f.charging = true;
+    f.charge = Math.min(1, f.charge + f.char.chargeSpd * dt);
+    // Aim at active red
+    const target = redFighters[activeRed];
+    if (target.alive) {
+      const dy = target.y - f.y;
+      f.aimY = Math.max(-1, Math.min(1, dy / (100 * SC)));
+    }
+    if (aiChargeTime <= 0 || f.charge >= 0.95) {
+      fireFart(f);
+      aiAction = null;
+      aiTimer = 0.5 + Math.random() * 1.5;
+    }
+    return;
+  }
+
+  // Decide action
+  const rand = Math.random();
+  if (rand < 0.55 && f.stamina > 15) {
+    // Attack
+    aiAction = 'charging';
+    aiChargeTime = 0.3 + Math.random() * 1.5;
+    f.charging = true;
+    f.charge = 0;
+  } else if (rand < 0.75 && f.stamina > DEFENSES[f.defType].staminaCost) {
+    // Defend
+    f.defType = Math.floor(Math.random() * 3);
+    activateDefense(f);
+    aiTimer = 0.8 + Math.random();
+  } else if (rand < 0.85) {
+    // Switch character
+    activeBlue = nextAlive('blue', activeBlue);
+    aiTimer = 0.5;
+  } else if (f.char.special === 'taro' && f.taroTimer <= 0) {
+    useTaro(f);
+    aiTimer = 0.5;
+  } else {
+    aiTimer = 0.3 + Math.random() * 0.5;
+  }
+}
+
+function handleTouchUI(e, phase) {
+  if (state !== STATE.BATTLE) return;
+  // Touch buttons are rendered at known positions; we check them
+  // This is handled in the update via touchButtons array
+}
+
+function updateBattle() {
+  battleTimer += dt;
+
+  positionFighters(); // re-layout on resize
+
+  // Input for Red (Player 1)
+  const rf = redFighters[activeRed];
+  if (rf && rf.alive) {
+    // Aim
+    if (keys['KeyW'] || keys['ArrowUp'] && gameMode === 0) rf.aimY = Math.max(-1, rf.aimY - 3 * dt);
+    if (keys['KeyS'] || keys['ArrowDown'] && gameMode === 0) rf.aimY = Math.min(1, rf.aimY + 3 * dt);
+    // Charge
+    if (keys['Space'] && rf.stamina > 0) {
+      rf.charging = true;
+      rf.charge = Math.min(1, rf.charge + rf.char.chargeSpd * dt);
+    } else if (rf.charging && !keys['Space']) {
+      fireFart(rf);
+    }
+    // Defense cycle
+    if (keys['KeyD']) { rf.defType = (rf.defType + 1) % 3; keys['KeyD'] = false; }
+    // Defend
+    if (keys['KeyF']) { activateDefense(rf); keys['KeyF'] = false; }
+    // Switch
+    if (keys['Tab']) { activeRed = nextAlive('red', activeRed); keys['Tab'] = false; }
+    // Taro
+    if (keys['KeyR']) { useTaro(rf); keys['KeyR'] = false; }
+  }
+
+  // Touch controls for P1
+  if (touchAttacking && rf && rf.alive && rf.stamina > 0) {
+    rf.charging = true;
+    rf.charge = Math.min(1, rf.charge + rf.char.chargeSpd * dt);
+    rf.aimY = touchAimY;
+  } else if (rf && rf.charging && !touchAttacking && !keys['Space']) {
+    fireFart(rf);
+  }
+
+  // Input for Blue (Player 2) in two-player mode
+  if (gameMode === 1) {
+    const bf = blueFighters[activeBlue];
+    if (bf && bf.alive) {
+      if (keys['ArrowUp']) bf.aimY = Math.max(-1, bf.aimY - 3 * dt);
+      if (keys['ArrowDown']) bf.aimY = Math.min(1, bf.aimY + 3 * dt);
+      if (keys['Enter'] && bf.stamina > 0) {
+        bf.charging = true;
+        bf.charge = Math.min(1, bf.charge + bf.char.chargeSpd * dt);
+      } else if (bf.charging && !keys['Enter']) {
+        fireFart(bf);
+      }
+      if (keys['BracketLeft']) { bf.defType = (bf.defType + 1) % 3; keys['BracketLeft'] = false; }
+      if (keys['BracketRight']) { activateDefense(bf); keys['BracketRight'] = false; }
+      if (keys['Backspace']) { activeBlue = nextAlive('blue', activeBlue); keys['Backspace'] = false; }
+    }
+  }
+
+  // AI
+  updateAI();
+
+  // Update fighters
+  [...redFighters, ...blueFighters].forEach(f => {
+    f.bobPhase += dt * 3;
+    f.hitFlash = Math.max(0, f.hitFlash - dt * 4);
+    f.defTimer = Math.max(0, f.defTimer - dt);
+    f.defCooldown = Math.max(0, f.defCooldown - dt);
+    f.taroTimer = Math.max(0, f.taroTimer - dt);
+    if (f.defTimer <= 0) f.defending = false;
+    // Stamina regen
+    if (!f.charging && !f.defending) {
+      f.stamina = Math.min(f.maxStamina, f.stamina + 12 * dt);
+    }
+    if (f.hp <= 0) f.alive = false;
+  });
+
+  // Update farts
+  for (let i = farts.length - 1; i >= 0; i--) {
+    const fa = farts[i];
+    fa.x += fa.vx * dt;
+    fa.y += fa.vy * dt;
+    fa.age += dt;
+    if (fa.age > fa.lifetime || fa.x < -50 || fa.x > W + 50) {
+      farts.splice(i, 1);
+      continue;
+    }
+    // Collision with enemy team
+    const targets = fa.team === 'red' ? blueFighters : redFighters;
+    for (const t of targets) {
+      if (!t.alive) continue;
+      const dx = fa.x - t.x, dy = fa.y - t.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < fa.hitRadius + 25 * SC) {
+        // Check if defending
+        let blocked = false;
+        if (t.defending && t.defTimer > 0) {
+          const def = DEFENSES[t.defType];
+          if (fa.power * fa.damage <= def.blockPower * 40 * t.char.defBonus) {
+            blocked = true;
+            spawnParticles(t.x, t.y, COL.white, 5);
+          } else {
+            // Partial block
+            fa.damage *= (1 - def.blockPower * 0.5);
+          }
+        }
+        if (!blocked) {
+          t.hp = Math.max(0, t.hp - fa.damage);
+          t.hitFlash = 1;
+          playHit();
+          spawnParticles(t.x, t.y, COL.red, 10);
+          if (t.hp <= 0) {
+            t.alive = false;
+            spawnParticles(t.x, t.y, COL.ink, 15);
+          }
+        }
+        farts.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  // Check victory
+  if (redFighters.every(f => !f.alive)) { winner = 'blue'; state = STATE.VICTORY; stopBGM(); victoryTimer = 0; playTaiko(); }
+  else if (blueFighters.every(f => !f.alive)) { winner = 'red'; state = STATE.VICTORY; stopBGM(); victoryTimer = 0; playTaiko(); }
+
+  // Auto-switch if active is dead
+  if (rf && !rf.alive) activeRed = nextAlive('red', activeRed);
+  const bf = blueFighters[activeBlue];
+  if (bf && !bf.alive) activeBlue = nextAlive('blue', activeBlue);
+
+  updateParticles();
+}
+
+function drawBattle() {
+  drawBattleBG();
+
+  // Draw all fighters
+  redFighters.forEach((f, i) => {
+    drawCharacter(f, i === activeRed && f.alive, false);
+    if (i === activeRed && f.alive) {
+      drawPowerMeter(f, f.x, f.y - 70 * SC);
+      drawAimIndicator(f);
+    }
+  });
+  blueFighters.forEach((f, i) => {
+    drawCharacter(f, i === activeBlue && f.alive, true);
+    if (i === activeBlue && f.alive) {
+      drawPowerMeter(f, f.x, f.y - 70 * SC);
+      drawAimIndicator(f);
+    }
+  });
+
+  // Draw farts
+  farts.forEach(drawFartCloud);
+
+  // Particles
+  drawParticles();
+
+  // Team HP summary at top
+  const teamBarW = W * 0.3, teamBarH = 14 * SC;
+  // Red team total HP
+  const redTotal = redFighters.reduce((s, f) => s + f.maxHp, 0);
+  const redCurrent = redFighters.reduce((s, f) => s + Math.max(0, f.hp), 0);
+  X.fillStyle = COL.ink;
+  X.fillRect(W * 0.08 - 2, 30 * SC - 2, teamBarW + 4, teamBarH + 4);
+  X.fillStyle = COL.paper;
+  X.fillRect(W * 0.08, 30 * SC, teamBarW, teamBarH);
+  X.fillStyle = COL.red;
+  X.fillRect(W * 0.08, 30 * SC, teamBarW * (redCurrent / redTotal), teamBarH);
+
+  // Blue team total HP
+  const blueTotal = blueFighters.reduce((s, f) => s + f.maxHp, 0);
+  const blueCurrent = blueFighters.reduce((s, f) => s + Math.max(0, f.hp), 0);
+  X.fillStyle = COL.ink;
+  X.fillRect(W * 0.62 - 2, 30 * SC - 2, teamBarW + 4, teamBarH + 4);
+  X.fillStyle = COL.paper;
+  X.fillRect(W * 0.62, 30 * SC, teamBarW, teamBarH);
+  X.fillStyle = COL.blue;
+  X.fillRect(W * 0.62, 30 * SC, teamBarW * (blueCurrent / blueTotal), teamBarH);
+
+  // Active character defense info
+  const rf = redFighters[activeRed];
+  if (rf && rf.alive) {
+    drawBrushText(`防: ${DEFENSES[rf.defType].name}`, W * 0.08, H * 0.95, 13 * SC, COL.red, 'left');
+  }
+  if (gameMode === 1) {
+    const bf = blueFighters[activeBlue];
+    if (bf && bf.alive) {
+      drawBrushText(`防: ${DEFENSES[bf.defType].name}`, W * 0.88, H * 0.95, 13 * SC, COL.blue, 'right');
+    }
+  }
+
+  // Mobile touch buttons
+  if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
+    drawTouchControls();
+  }
+}
+
+function drawTouchControls() {
+  touchButtons = [];
+  const btnS = 55 * SC;
+  const margin = 15 * SC;
+
+  // Left side: aim up/down, switch
+  const lx = margin;
+  // Aim up
+  drawTouchBtn(lx, H * 0.5 - btnS - 5, btnS, btnS, '▲', 'aimUp');
+  // Aim down
+  drawTouchBtn(lx, H * 0.5 + 5, btnS, btnS, '▼', 'aimDown');
+  // Switch
+  drawTouchBtn(lx, H * 0.5 + btnS + 15, btnS * 1.5, btnS * 0.7, '交代', 'switch');
+
+  // Right side: attack, defend cycle, defend
+  const rx = W - margin - btnS;
+  // Attack (big button)
+  drawTouchBtn(rx - btnS * 0.5, H * 0.45, btnS * 1.5, btnS * 1.5, '💨', 'attack');
+  // Defense cycle
+  drawTouchBtn(rx - btnS * 1.5, H * 0.45 + btnS * 1.7, btnS, btnS * 0.7, '切替', 'defCycle');
+  // Defend
+  drawTouchBtn(rx, H * 0.45 + btnS * 1.7, btnS, btnS * 0.7, '🛡', 'defend');
+}
+
+function drawTouchBtn(x, y, w, h, label, action) {
+  X.save();
+  X.globalAlpha = 0.5;
+  X.fillStyle = COL.paperDark;
+  X.fillRect(x, y, w, h);
+  X.strokeStyle = COL.ink;
+  X.lineWidth = 2 * SC;
+  X.strokeRect(x, y, w, h);
+  X.globalAlpha = 0.8;
+  drawBrushText(label, x + w / 2, y + h / 2, Math.min(h * 0.5, 20 * SC), COL.ink, 'center');
+  X.restore();
+  touchButtons.push({ x, y, w, h, action });
+}
+
+// ══════════════════════════
+// SCREEN: VICTORY
+// ══════════════════════════
+function updateVictory() {
+  victoryTimer += dt;
+  if (mouseClick && victoryTimer > 2) {
+    initAudio();
+    state = STATE.TITLE;
+    mouseClick = null;
+  }
+}
+
+function drawVictory() {
+  drawPaperBG();
+
+  // Dramatic reveal
+  const alpha = Math.min(1, victoryTimer * 0.5);
+  X.globalAlpha = alpha;
+
+  // Decorative frame
+  const fw = W * 0.6, fh = H * 0.5;
+  const fx = (W - fw) / 2, fy = (H - fh) / 2 - 20 * SC;
+  drawScrollBorder(fx, fy, fw, fh);
+
+  // Winner text
+  const winColor = winner === 'red' ? COL.red : COL.blue;
+  const winTeam = winner === 'red' ? '赤組' : '青組';
+  drawBrushText('勝利', W / 2, fy + fh * 0.2, 60 * SC, winColor, 'center');
+  drawBrushText(`${winTeam} の勝ち！`, W / 2, fy + fh * 0.45, 30 * SC, COL.ink, 'center');
+  drawBrushText(winner === 'red' ? 'Red Team Wins!' : 'Blue Team Wins!', W / 2, fy + fh * 0.6, 16 * SC, COL.grey, 'center');
+
+  // Winning team characters
+  const winFighters = winner === 'red' ? redFighters : blueFighters;
+  winFighters.forEach((f, i) => {
+    const cx = W / 2 + (i - 1) * 80 * SC;
+    const cy = fy + fh * 0.8;
+    const tempF = { ...f, x: cx, y: cy, bobPhase: battleTimer * 3 + i, hitFlash: 0, charging: false, defending: false, alive: true };
+    drawCharacter(tempF, true, winner === 'blue');
+  });
+
+  X.globalAlpha = 1;
+
+  // Click to continue
+  if (victoryTimer > 2) {
+    X.globalAlpha = 0.5 + Math.sin(victoryTimer * 3) * 0.3;
+    drawBrushText('クリックして戻る / Click to return', W / 2, H * 0.9, 14 * SC, COL.grey, 'center');
+    X.globalAlpha = 1;
+  }
+
+  // Confetti-like particles
+  if (victoryTimer < 3) {
+    if (Math.random() > 0.7) {
+      spawnParticles(Math.random() * W, -20, winColor, 2);
+    }
+  }
+  drawParticles();
+  updateParticles();
+}
+
+// ══════════════════════════
+// MAIN LOOP
+// ══════════════════════════
+function gameLoop(time) {
+  dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+
+  switch (state) {
+    case STATE.TITLE: updateTitle(); drawTitle(); break;
+    case STATE.HOWTO: updateHowTo(); drawHowTo(); break;
+    case STATE.SELECT: updateSelect(); drawSelect(); break;
+    case STATE.BATTLE: updateBattle(); drawBattle(); break;
+    case STATE.VICTORY: updateVictory(); drawVictory(); break;
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
